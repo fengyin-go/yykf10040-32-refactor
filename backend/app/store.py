@@ -19,6 +19,13 @@ class Store:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
             )
+            # 通用键值表：存放跨模块的不可变读数（对账账页、外端放行回执等），
+            # 与模块记录表分开，避免通用工作台的筛选/分页被业务台账污染。
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS key_values "
+                "(scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, "
+                "PRIMARY KEY (scope, key))"
+            )
             db.executemany(
                 "INSERT OR IGNORE INTO modules VALUES (?,?)",
                 [
@@ -65,6 +72,43 @@ class Store:
 
     def find(self, module, entry_id):
         return next((row for row in self.rows(module) if row["id"] == entry_id), None)
+
+    def kv_get(self, scope, key, default=None):
+        with closing(self.connect()) as db:
+            row = db.execute(
+                "SELECT value FROM key_values WHERE scope=? AND key=?", (scope, key)
+            ).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def kv_all(self, scope):
+        with closing(self.connect()) as db:
+            rows = db.execute(
+                "SELECT key, value FROM key_values WHERE scope=? ORDER BY key", (scope,)
+            ).fetchall()
+        return [(key, json.loads(value)) for key, value in rows]
+
+    def kv_put(self, scope, key, value):
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "INSERT INTO key_values VALUES (?,?,?) "
+                "ON CONFLICT(scope, key) DO UPDATE SET value=excluded.value",
+                (scope, key, json.dumps(value, ensure_ascii=False)),
+            )
+
+    def kv_put_if_absent(self, scope, key, value):
+        """原子写入：键已存在时不覆盖，返回 True 表示本次新写入、False 表示早已存在。"""
+        with closing(self.connect()) as db, db:
+            cursor = db.execute(
+                "INSERT OR IGNORE INTO key_values VALUES (?,?,?)",
+                (scope, key, json.dumps(value, ensure_ascii=False)),
+            )
+            return cursor.rowcount == 1
+
+    def kv_delete(self, scope, key):
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "DELETE FROM key_values WHERE scope=? AND key=?", (scope, key)
+            )
 
     def overview(self):
         with closing(self.connect()) as db:

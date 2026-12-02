@@ -16,9 +16,12 @@
 │   └── vite.config.ts        dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
 │   ├── app/routers/resource.py  通用查询/导出/登记/动作接口
+│   ├── app/routers/reconciliation.py  材料对账账页与外端放行回执接口
 │   ├── app/services/<key>.py    每个模块独立领域逻辑
+│   ├── app/services/material_ledger.py       材料对账/余料准入共用批次读数
+│   ├── app/services/material_reconciliation.py  不可变对账账页（单一可追查时点）
 │   ├── app/services/base.py     共享服务骨架
-│   └── app/store.py          内存数据仓库与示例数据
+│   └── app/store.py          内存数据仓库、示例数据与通用键值表
 ├── .gitignore
 └── docker-compose.yml
 ```
@@ -63,6 +66,7 @@ npm run dev
 | 变更签证 | `change_order` | 变更签证 | 变更内容、变更原因、工程量增减 |
 | 气象观测 | `weather_log` | 气象观测 | 观测时间、温度读数、风速等级 |
 | 余料退场 | `material_out` | 余料退场 | 材料名称、退场数量、退场原因 |
+| 材料对账 | `material_reconciliation`（专用路由，非通用模块） | 对账账页/放行回执 | 到货编号、账页版本、生成时点、账面余量、实际可另办量 |
 | 节点计划 | `milestone` | 节点计划 | 节点名称、计划日期、实际日期 |
 | 现场影像 | `photo_log` | 现场影像 | 拍摄日期、拍摄部位、影像描述 |
 | 分包管理 | `subcontractor` | 分包管理 | 分包单位、承包范围、进场日期 |
@@ -77,3 +81,19 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 材料对账与余料准入读数
+
+- 材料进场、余料退场的筛选仍由通用工作台处理；材料对账与余料准入的共用读数收拢在
+  `app/services/material_ledger.py`，按到货批次（登记编号，缺失时退回材料名称）统一计算，
+  已公开的通用输入输出不变。
+- 口径：进场量只认「已确认」进场单（已撤回即时剔除）；退场占用认「待确认/已确认」退场单；
+  外端独立放行台的真实领出通过回执补传，按签收凭证幂等扣减，回执丢失重传不重复扣量。
+- `GET /api/material-reconciliation/batches`：批次当前读数（账面余量、外端实领量、可另领量）。
+- `POST /api/material-reconciliation/snapshots`：按到货编号取对账文件，账页不可变，
+  总量与进退明细冻结在同一个生成时点；重新取件生成新版本，旧账页原样留痕、可复核可下载，
+  下载中断或继续取件都不会把旧总量与新明细拼接。
+- 余料退场确认只回查提交时点的已确认账面余量，旧账页不能作为放行依据，已落账的撤回不会被旧读数覆盖。
+- `POST /api/material-reconciliation/receipts`：外端签收回执写回对账台账，同凭证重复提交幂等。
+- 账页屏幕与 CSV 保留固定原列、筛选与分页；端到端剧本见 `backend/tests/e2e_scenario.py`
+  （`backend/.venv/bin/python -I tests/e2e_scenario.py`）。
